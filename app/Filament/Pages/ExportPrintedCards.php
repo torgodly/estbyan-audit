@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Models\User;
+use App\Support\ApprovedUnprintedEmployeesExport;
 use App\Support\PrintedEmployeesPeriodExport;
 use App\Support\PrintedEmployeesPeriodPdf;
 use BackedEnum;
@@ -117,6 +118,13 @@ class ExportPrintedCards extends Page
         );
     }
 
+    public function exportApprovedUnprinted(): StreamedResponse
+    {
+        abort_unless(static::canAccess(), 403);
+
+        return ApprovedUnprintedEmployeesExport::download();
+    }
+
     public function content(Schema $schema): Schema
     {
         return $schema->components([
@@ -135,6 +143,18 @@ class ExportPrintedCards extends Page
                             ->color('gray')
                             ->action('exportPdf'),
                     ])->key('form-actions'),
+                ]),
+            Section::make('المقبولين غير المطبوعين')
+                ->description('الموظفين الذين تم قبول طلباتهم ولم تُعلَّم بطاقاتهم كمطبوعة بعد.')
+                ->icon(Heroicon::OutlinedExclamationCircle)
+                ->footer([
+                    Actions::make([
+                        Action::make('exportApprovedUnprinted')
+                            ->label('تصدير المقبولين غير المطبوعين')
+                            ->icon(Heroicon::OutlinedArrowDownTray)
+                            ->color('warning')
+                            ->action('exportApprovedUnprinted'),
+                    ])->key('approved-unprinted-actions'),
                 ]),
         ]);
     }
