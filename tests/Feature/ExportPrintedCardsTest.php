@@ -2,6 +2,7 @@
 
 use App\Enums\BeneficiaryRelationship;
 use App\Filament\Pages\ExportPrintedCards;
+use App\Filament\Widgets\PrintedCardsStatsOverview;
 use App\Models\Beneficiary;
 use App\Models\Employee;
 use App\Models\MedicalRegistration;
@@ -221,4 +222,47 @@ it('lets support export the selected period as pdf', function () {
         ->call('exportPdf')
         ->assertHasNoFormErrors()
         ->assertFileDownloaded();
+});
+
+it('shows total cards for fully printed families on the export page', function () {
+    $printedAt = now();
+
+    $complete = Employee::factory()->create(['card_printed_at' => $printedAt]);
+    $completeRegistration = MedicalRegistration::factory()->submitted()->create([
+        'employee_id' => $complete->id,
+    ]);
+    foreach ([BeneficiaryRelationship::Spouse, BeneficiaryRelationship::Son, BeneficiaryRelationship::Father] as $relationship) {
+        Beneficiary::factory()->create([
+            'medical_registration_id' => $completeRegistration->id,
+            'relationship' => $relationship,
+            'card_printed_at' => $printedAt,
+        ]);
+    }
+
+    Employee::factory()->create(['card_printed_at' => $printedAt]);
+
+    $partial = Employee::factory()->create(['card_printed_at' => $printedAt]);
+    $partialRegistration = MedicalRegistration::factory()->submitted()->create([
+        'employee_id' => $partial->id,
+    ]);
+    Beneficiary::factory()->create([
+        'medical_registration_id' => $partialRegistration->id,
+        'relationship' => BeneficiaryRelationship::Son,
+        'card_printed_at' => null,
+    ]);
+
+    Employee::factory()->create(['card_printed_at' => null]);
+
+    expect(PrintedCardsStatsOverview::fullyPrintedCardCounts())->toBe([
+        'employees' => 2,
+        'family_members' => 3,
+        'total' => 5,
+    ]);
+
+    $this->actingAs(User::factory()->smartCare()->create());
+
+    Livewire::test(PrintedCardsStatsOverview::class)
+        ->assertSee('إجمالي البطاقات المطبوعة')
+        ->assertSee('بطاقات الموظفين')
+        ->assertSee('بطاقات أفراد العائلة');
 });

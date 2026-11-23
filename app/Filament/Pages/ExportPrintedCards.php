@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages;
 
+use App\Filament\Widgets\PrintedCardsStatsOverview;
 use App\Models\User;
 use App\Support\ApprovedUnprintedEmployeesExport;
 use App\Support\PrintedEmployeesPeriodExport;
@@ -58,6 +59,16 @@ class ExportPrintedCards extends Page
             'printed_from' => $today->copy()->startOfDay()->format('Y-m-d H:i:s'),
             'printed_until' => $today->copy()->endOfDay()->format('Y-m-d H:i:s'),
         ]);
+    }
+
+    /**
+     * @return array<class-string>
+     */
+    protected function getHeaderWidgets(): array
+    {
+        return [
+            PrintedCardsStatsOverview::class,
+        ];
     }
 
     public function defaultForm(Schema $schema): Schema
