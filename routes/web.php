@@ -21,3 +21,6 @@ Route::get('/register/documents/{registration}/{document}', [RegistrationDocumen
 
 Route::get('/register/documents/{registration}/beneficiaries/{beneficiary}', [RegistrationDocumentController::class, 'beneficiary'])
     ->name('registration.documents.beneficiary');
+
+Route::get('/register/documents/{registration}/additions/{addition}', [RegistrationDocumentController::class, 'addition'])
+    ->name('registration.documents.addition');

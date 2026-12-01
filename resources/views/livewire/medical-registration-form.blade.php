@@ -10,7 +10,12 @@
 <div class="reg-page">
     @include('livewire.registration.partials.network-status')
 
-    @if ($isGateScreen)
+    @if ($addingFamilyMembers)
+        <div class="reg-main-inner !pb-8">
+            @include('livewire.registration.partials.alerts')
+            @include('livewire.registration.steps.family-additions')
+        </div>
+    @elseif ($isGateScreen)
         <div class="reg-main-inner !pb-8">
             @include('livewire.registration.partials.alerts')
             @include('livewire.registration.steps.step-1')

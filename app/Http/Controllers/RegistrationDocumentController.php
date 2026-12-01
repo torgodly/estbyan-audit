@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Beneficiary;
+use App\Models\FamilyMemberAddition;
 use App\Models\MedicalRegistration;
 use App\Support\RegistrationDocuments;
 use Illuminate\Http\Request;
@@ -52,6 +53,36 @@ class RegistrationDocumentController extends Controller
                 'X-Content-Type-Options' => 'nosniff',
             ],
         );
+    }
+
+    public function addition(Request $request, MedicalRegistration $registration, FamilyMemberAddition $addition): Response
+    {
+        abort_unless($addition->medical_registration_id === $registration->id, 404);
+
+        $this->authorizeAccess($request, $registration);
+
+        abort_unless(
+            filled($addition->photo_path) && RegistrationDocuments::disk()->exists($addition->photo_path),
+            404,
+        );
+
+        return RegistrationDocuments::disk()->response(
+            $addition->photo_path,
+            headers: self::documentHeaders($addition->photo_path),
+        );
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function documentHeaders(string $path): array
+    {
+        return [
+            'Content-Type' => RegistrationDocuments::mimeType($path),
+            'Cache-Control' => 'private, no-store, no-cache, must-revalidate, max-age=0',
+            'Pragma' => 'no-cache',
+            'X-Content-Type-Options' => 'nosniff',
+        ];
     }
 
     protected function authorizeAccess(Request $request, MedicalRegistration $registration): void

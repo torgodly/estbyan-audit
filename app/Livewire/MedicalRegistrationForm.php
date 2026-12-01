@@ -4,13 +4,16 @@ namespace App\Livewire;
 
 use App\Enums\BeneficiaryRelationship;
 use App\Enums\BloodType;
+use App\Enums\FamilyMemberAdditionStatus;
 use App\Enums\Gender;
 use App\Enums\MaritalStatus;
 use App\Enums\RegistrationStatus;
 use App\Models\Beneficiary;
 use App\Models\Employee;
+use App\Models\FamilyMemberAddition;
 use App\Models\MedicalRegistration;
 use App\Rules\LibyanNationalId;
+use App\Services\FamilyAdditionService;
 use App\Support\FamilyMemberIdentityGuard;
 use App\Support\InsuranceCardNumber;
 use App\Support\LibyanNationalId as LibyanNationalIdSupport;
@@ -22,6 +25,7 @@ use App\Support\WorkplaceOptions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -151,6 +155,13 @@ class MedicalRegistrationForm extends Component
 
     public string $approvedMessage = '';
 
+    /**
+     * An approved employee is adding family members they forgot. Only the
+     * family additions can change; the approved registration stays locked.
+     */
+    #[Locked]
+    public bool $addingFamilyMembers = false;
+
     public ?string $rejectionReason = null;
 
     public function mount(): void
@@ -175,7 +186,7 @@ class MedicalRegistrationForm extends Component
 
     public function updated(mixed $property): void
     {
-        if ($this->isFormLocked()) {
+        if ($this->beneficiaryEditingIsLocked() && $this->isFormLocked()) {
             return;
         }
 
@@ -197,6 +208,10 @@ class MedicalRegistrationForm extends Component
 
         if ($property === 'beneficiaryIsLibyan') {
             $this->syncBeneficiaryIdentityFieldsToCitizenship();
+        }
+
+        if ($this->addingFamilyMembers) {
+            return;
         }
 
         if ($this->isStepOneField($property) && ! $this->registrationId) {
@@ -299,7 +314,7 @@ class MedicalRegistrationForm extends Component
             ->first();
 
         if ($existing?->isApproved()) {
-            $this->lockApprovedRegistration($existing);
+            $this->showApprovedRegistration($existing);
 
             return;
         }
@@ -486,7 +501,7 @@ class MedicalRegistrationForm extends Component
 
     public function toggleBeneficiaryForm(): void
     {
-        if ($this->isFormLocked()) {
+        if ($this->beneficiaryEditingIsLocked()) {
             return;
         }
 
@@ -496,8 +511,16 @@ class MedicalRegistrationForm extends Component
 
     public function saveBeneficiary(): void
     {
-        if ($this->isFormLocked()) {
+        if ($this->beneficiaryEditingIsLocked()) {
             return;
+        }
+
+        if ($this->addingFamilyMembers) {
+            $this->syncFamilyAdditionContext();
+
+            if ($this->editingBeneficiaryIndex !== null && ! $this->isEditableFamilyAddition($this->editingBeneficiaryIndex)) {
+                return;
+            }
         }
 
         $isLibyan = $this->beneficiaryIsLibyanForCurrentRelationship();
@@ -681,6 +704,15 @@ class MedicalRegistrationForm extends Component
             'photo_path' => $photoPath,
         ];
 
+        if ($this->addingFamilyMembers) {
+            $this->saveFamilyAddition($registration, $data);
+            $this->showBeneficiaryForm = false;
+            $this->resetBeneficiaryForm();
+            $this->notify('تم حفظ فرد العائلة — أرسل الإضافات للمراجعة عند الانتهاء');
+
+            return;
+        }
+
         if ($this->editingBeneficiaryIndex !== null) {
             $this->beneficiaries[$this->editingBeneficiaryIndex] = array_merge(
                 $this->beneficiaries[$this->editingBeneficiaryIndex],
@@ -698,7 +730,11 @@ class MedicalRegistrationForm extends Component
 
     public function editBeneficiary(int $index): void
     {
-        if ($this->isFormLocked()) {
+        if ($this->beneficiaryEditingIsLocked()) {
+            return;
+        }
+
+        if ($this->addingFamilyMembers && ! $this->isEditableFamilyAddition($index)) {
             return;
         }
 
@@ -732,7 +768,13 @@ class MedicalRegistrationForm extends Component
 
     public function deleteBeneficiary(int $index): void
     {
-        if ($this->isFormLocked()) {
+        if ($this->beneficiaryEditingIsLocked()) {
+            return;
+        }
+
+        if ($this->addingFamilyMembers) {
+            $this->deleteFamilyAddition($index);
+
             return;
         }
 
@@ -958,6 +1000,45 @@ class MedicalRegistrationForm extends Component
         session()->forget(['registration_step1', 'registration_editing']);
     }
 
+    public function submitFamilyAdditions(): void
+    {
+        if (! $this->addingFamilyMembers || ! $this->canEditFamilyAdditions()) {
+            return;
+        }
+
+        $registration = $this->registration();
+
+        if ($registration === null) {
+            return;
+        }
+
+        $missingPhoto = $registration->familyMemberAdditions()
+            ->where('status', FamilyMemberAdditionStatus::Draft)
+            ->where(fn ($query) => $query->whereNull('photo_path')->orWhere('photo_path', ''))
+            ->exists();
+
+        if ($missingPhoto) {
+            $this->addVisibleError('submit', 'يجب إرفاق صورة لكل فرد قبل الإرسال');
+
+            return;
+        }
+
+        try {
+            $sent = app(FamilyAdditionService::class)->submit($registration);
+        } catch (InvalidArgumentException $exception) {
+            $this->addVisibleError('submit', $exception->getMessage());
+
+            return;
+        }
+
+        $this->showBeneficiaryForm = false;
+        $this->resetBeneficiaryForm();
+        $this->refreshFamilyAdditionList($registration->fresh());
+        $this->notify($sent === 1
+            ? 'تم إرسال فرد العائلة للمراجعة'
+            : "تم إرسال {$sent} من أفراد العائلة للمراجعة");
+    }
+
     public function editSubmittedRegistration(): void
     {
         $registration = $this->registration();
@@ -1009,6 +1090,7 @@ class MedicalRegistrationForm extends Component
             'maxSpouses' => BeneficiaryRelationship::maxSpousesFor($this->employeeGender()),
             'spouseLabel' => BeneficiaryRelationship::Spouse->label($this->employeeGender()),
             'childrenMustBeNonLibyan' => $this->childrenMustBeNonLibyan(),
+            'canEditFamilyAdditions' => $this->addingFamilyMembers && $this->canEditFamilyAdditions(),
             'totalSteps' => 6,
             'stepLabels' => [
                 1 => 'التحقق',
@@ -1137,7 +1219,7 @@ class MedicalRegistrationForm extends Component
                 ->find($id);
 
             if ($registration?->isApproved()) {
-                $this->lockApprovedRegistration($registration);
+                $this->showApprovedRegistration($registration);
 
                 return;
             }
@@ -1255,6 +1337,13 @@ class MedicalRegistrationForm extends Component
     {
         try {
             $registration = $this->registration();
+
+            if ($registration && filled($beneficiary['photo_path'] ?? null) && filled($beneficiary['addition_id'] ?? null)) {
+                return route('registration.documents.addition', [
+                    'registration' => $registration,
+                    'addition' => (int) $beneficiary['addition_id'],
+                ]);
+            }
 
             if (! $registration || blank($beneficiary['photo_path'] ?? null) || blank($beneficiary['id'] ?? null)) {
                 return null;
@@ -1446,6 +1535,7 @@ class MedicalRegistrationForm extends Component
             'familyStatusDocument', 'employeePhoto', 'submitted', 'referenceNumber',
             'hasFamilyDocument', 'hasEmployeePhoto', 'hasSavedDraft', 'identityLocked',
             'approvedLocked', 'approvedMessage', 'rejectionReason',
+            'addingFamilyMembers',
         ]);
 
         $this->step = 1;
@@ -1828,7 +1918,217 @@ class MedicalRegistrationForm extends Component
             $message .= ' رقم المرجع: '.$registration->reference_number;
         }
 
+        if ($registration->hasPendingFamilyAdditions()) {
+            $message .= ' أفراد العائلة الذين أضفتهم بانتظار المراجعة.';
+        }
+
         return $message;
+    }
+
+    protected function showApprovedRegistration(MedicalRegistration $registration): void
+    {
+        if ($registration->familyAdditionsAreOpen()) {
+            $this->startFamilyAdditions($registration);
+
+            return;
+        }
+
+        $this->addingFamilyMembers = false;
+        $this->lockApprovedRegistration($registration);
+    }
+
+    /**
+     * The approved registration stays as it is. The employee only sees their
+     * approved family (read-only) and can add the members they forgot.
+     */
+    protected function startFamilyAdditions(MedicalRegistration $registration): void
+    {
+        $this->loadRegistration($registration);
+        $this->addingFamilyMembers = true;
+        $this->approvedLocked = false;
+        $this->approvedMessage = '';
+        $this->submitted = false;
+        $this->identityLocked = true;
+        $this->hasSavedDraft = false;
+        $this->rejectionReason = null;
+        $this->showBeneficiaryForm = false;
+        $this->resetBeneficiaryForm();
+        $this->refreshFamilyAdditionList($registration);
+
+        session([
+            'registration_id' => $registration->id,
+            'reference_download_id' => $registration->id,
+            'registration_gate_passed' => true,
+        ]);
+        session()->forget(['registration_step1', 'registration_editing']);
+    }
+
+    /**
+     * Approved family members first (locked), then the additions. Keeping
+     * both in one list lets the usual spouse, nationality and duplicate
+     * checks see the whole family.
+     */
+    protected function refreshFamilyAdditionList(MedicalRegistration $registration): void
+    {
+        $approved = $registration->beneficiaries()->get()->map(
+            fn (Beneficiary $beneficiary): array => [...$this->beneficiaryToArray($beneficiary), 'locked' => true],
+        );
+
+        $additions = $registration->familyMemberAdditions()
+            ->where('status', '!=', FamilyMemberAdditionStatus::Approved)
+            ->get()
+            ->map(fn (FamilyMemberAddition $addition): array => $this->familyAdditionToArray($addition));
+
+        $this->beneficiaries = $approved->concat($additions)->values()->all();
+    }
+
+    /**
+     * Fields the employee cannot change here are always taken from the
+     * approved registration, never from the browser.
+     */
+    protected function syncFamilyAdditionContext(): void
+    {
+        $registration = $this->registration();
+
+        if ($registration === null) {
+            return;
+        }
+
+        $this->nationalId = (string) $registration->national_id;
+        $this->gender = $registration->gender?->value ?? $this->gender;
+        $this->maritalStatus = $registration->marital_status?->value ?? $this->maritalStatus;
+        $this->refreshFamilyAdditionList($registration);
+    }
+
+    protected function canEditFamilyAdditions(): bool
+    {
+        return $this->registration()?->familyAdditionsAreOpen() === true;
+    }
+
+    protected function beneficiaryEditingIsLocked(): bool
+    {
+        if ($this->addingFamilyMembers) {
+            return ! $this->canEditFamilyAdditions();
+        }
+
+        return $this->isFormLocked();
+    }
+
+    protected function isEditableFamilyAddition(int $index): bool
+    {
+        $entry = $this->beneficiaries[$index] ?? null;
+
+        if (! is_array($entry) || blank($entry['addition_id'] ?? null)) {
+            return false;
+        }
+
+        $status = FamilyMemberAdditionStatus::tryFrom((string) ($entry['addition_status'] ?? ''));
+
+        return $status?->isEditableByEmployee() === true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    protected function saveFamilyAddition(MedicalRegistration $registration, array $data): void
+    {
+        $attributes = [
+            'full_name' => $data['full_name'],
+            'relationship' => $data['relationship'],
+            'is_libyan' => $data['is_libyan'],
+            'nationality' => $data['nationality'],
+            'national_id' => $data['national_id'],
+            'passport_number' => $data['passport_number'],
+            'date_of_birth' => $data['date_of_birth'],
+            'blood_type' => $data['blood_type'],
+            'has_chronic_conditions' => $data['has_chronic_conditions'],
+            'chronic_conditions' => $data['chronic_conditions'],
+            'has_tumor' => $data['has_tumor'],
+            'has_surgery_history' => $data['has_surgery_history'],
+            'uses_medical_devices' => $data['uses_medical_devices'],
+            'hospitalized_recently' => $data['hospitalized_recently'],
+            'traveled_for_treatment' => $data['traveled_for_treatment'],
+            'photo_path' => $data['photo_path'],
+            'status' => FamilyMemberAdditionStatus::Draft,
+        ];
+
+        $additionId = $this->editingBeneficiaryIndex !== null
+            ? ($this->beneficiaries[$this->editingBeneficiaryIndex]['addition_id'] ?? null)
+            : null;
+
+        if ($additionId !== null) {
+            $registration->familyMemberAdditions()
+                ->whereKey($additionId)
+                ->firstOrFail()
+                ->update($attributes);
+        } else {
+            $registration->familyMemberAdditions()->create($attributes);
+        }
+
+        $this->refreshFamilyAdditionList($registration);
+    }
+
+    protected function deleteFamilyAddition(int $index): void
+    {
+        if (! $this->isEditableFamilyAddition($index)) {
+            return;
+        }
+
+        $registration = $this->registration();
+
+        if ($registration === null) {
+            return;
+        }
+
+        $addition = $registration->familyMemberAdditions()
+            ->whereKey($this->beneficiaries[$index]['addition_id'])
+            ->first();
+
+        if ($addition === null) {
+            return;
+        }
+
+        if (filled($addition->photo_path)) {
+            RegistrationDocuments::disk()->delete($addition->photo_path);
+        }
+
+        $addition->delete();
+
+        $this->refreshFamilyAdditionList($registration);
+        $this->notify('تم حذف فرد العائلة');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function familyAdditionToArray(FamilyMemberAddition $addition): array
+    {
+        return [
+            'id' => null,
+            'addition_id' => $addition->id,
+            'addition_status' => $addition->status->value,
+            'review_note' => $addition->status === FamilyMemberAdditionStatus::Declined ? $addition->review_note : null,
+            'locked' => ! $addition->isEditableByEmployee(),
+            'full_name' => $addition->full_name,
+            'relationship' => $addition->relationship->value,
+            'is_libyan' => (bool) $addition->is_libyan,
+            'nationality' => $addition->nationality,
+            'national_id' => $addition->national_id,
+            'passport_number' => $addition->passport_number,
+            'card_number' => null,
+            'card_printed_at' => null,
+            'date_of_birth' => $addition->date_of_birth?->format('Y-m-d'),
+            'blood_type' => $addition->blood_type?->value,
+            'has_chronic_condition' => $addition->has_chronic_conditions,
+            'has_chronic_conditions' => $addition->has_chronic_conditions,
+            'chronic_conditions' => $addition->chronic_conditions ?? [],
+            'has_tumor' => $addition->has_tumor,
+            'has_surgery_history' => $addition->has_surgery_history,
+            'uses_medical_devices' => $addition->uses_medical_devices,
+            'hospitalized_recently' => $addition->hospitalized_recently,
+            'traveled_for_treatment' => $addition->traveled_for_treatment,
+            'photo_path' => $addition->photo_path,
+        ];
     }
 
     protected function rejectionReasonFor(MedicalRegistration $registration): ?string

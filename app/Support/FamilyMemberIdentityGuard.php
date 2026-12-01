@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\Beneficiary;
 use App\Models\Employee;
+use App\Models\FamilyMemberAddition;
 
 class FamilyMemberIdentityGuard
 {
@@ -17,6 +18,7 @@ class FamilyMemberIdentityGuard
         ?int $registrationId,
         array $familyMembers,
         ?int $ignoreIndex = null,
+        ?int $ignoreAdditionId = null,
     ): ?string {
         $nationalId = trim((string) $nationalId);
         $passportNumber = strtoupper(trim((string) $passportNumber));
@@ -57,7 +59,42 @@ class FamilyMemberIdentityGuard
             return 'هذا الشخص مضاف مسبقاً كفرد عائلة لموظف آخر.';
         }
 
+        if ($nationalId !== '') {
+            return self::awaitingReviewElsewhereMessage($nationalId, $registrationId, $ignoreAdditionId);
+        }
+
         return null;
+    }
+
+    /**
+     * A family member added after approval in another family still holds
+     * their national ID while it waits for review.
+     */
+    private static function awaitingReviewElsewhereMessage(string $nationalId, ?int $registrationId, ?int $ignoreAdditionId): ?string
+    {
+        $addition = FamilyMemberAddition::query()
+            ->outstanding()
+            ->with('medicalRegistration')
+            ->where('national_id', $nationalId)
+            ->when(
+                $registrationId !== null,
+                fn ($query) => $query->where('medical_registration_id', '!=', $registrationId),
+            )
+            ->when(
+                $ignoreAdditionId !== null,
+                fn ($query) => $query->whereKeyNot($ignoreAdditionId),
+            )
+            ->first();
+
+        if ($addition === null) {
+            return null;
+        }
+
+        $owner = $addition->medicalRegistration?->full_name;
+
+        return $owner
+            ? "هذا الرقم الوطني مضاف بالفعل ضمن عائلة {$owner} وبانتظار المراجعة."
+            : 'هذا الرقم الوطني مضاف بالفعل لموظف آخر وبانتظار المراجعة.';
     }
 
     private static function nationalIdTakenElsewhere(string $nationalId, ?int $registrationId): bool
