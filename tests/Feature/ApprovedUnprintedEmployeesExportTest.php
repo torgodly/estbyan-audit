@@ -1,6 +1,8 @@
 <?php
 
+use App\Filament\Pages\ExportApprovedUnprinted;
 use App\Filament\Pages\ExportPrintedCards;
+use App\Filament\Resources\MedicalRegistrations\Pages\ListMedicalRegistrations;
 use App\Models\Employee;
 use App\Models\MedicalRegistration;
 use App\Models\User;
@@ -76,4 +78,43 @@ it('downloads the approved unprinted export from the export page', function () {
         ->assertSee('تصدير المقبولين غير المطبوعين')
         ->call('exportApprovedUnprinted')
         ->assertFileDownloaded();
+});
+
+it('lets hr users download the approved unprinted export', function () {
+    $this->actingAs(User::factory()->hr()->create());
+
+    Livewire::test(ExportApprovedUnprinted::class)
+        ->assertSuccessful()
+        ->assertSee('تصدير المقبولين غير المطبوعين')
+        ->call('exportApprovedUnprinted')
+        ->assertFileDownloaded();
+});
+
+it('keeps the hr approved unprinted page out of smart care navigation', function () {
+    $this->actingAs(User::factory()->smartCare()->create());
+
+    Livewire::test(ExportApprovedUnprinted::class)->assertForbidden();
+});
+
+it('filters requests to approved employees whose card is not printed', function () {
+    $approvedUnprinted = Employee::factory()->create(['card_printed_at' => null]);
+    $match = MedicalRegistration::factory()->approved()->create(['employee_id' => $approvedUnprinted->id]);
+
+    $approvedPrinted = Employee::factory()->create(['card_printed_at' => now()]);
+    $printed = MedicalRegistration::factory()->approved()->create(['employee_id' => $approvedPrinted->id]);
+
+    $pendingEmployee = Employee::factory()->create(['card_printed_at' => null]);
+    $pending = MedicalRegistration::factory()->submitted()->create(['employee_id' => $pendingEmployee->id]);
+
+    $supersededEmployee = Employee::factory()->create(['card_printed_at' => null]);
+    $superseded = MedicalRegistration::factory()->approved()->create(['employee_id' => $supersededEmployee->id]);
+    $declined = MedicalRegistration::factory()->declined()->create(['employee_id' => $supersededEmployee->id]);
+
+    $this->actingAs(User::factory()->hr()->create());
+
+    Livewire::test(ListMedicalRegistrations::class)
+        ->set('activeTab', 'all')
+        ->filterTable('approved_unprinted')
+        ->assertCanSeeTableRecords([$match])
+        ->assertCanNotSeeTableRecords([$printed, $pending, $superseded, $declined]);
 });

@@ -3,8 +3,10 @@
 namespace App\Filament\Resources\MedicalRegistrations\Tables;
 
 use App\Enums\RegistrationStatus;
+use App\Models\Employee;
 use App\Models\MedicalRegistration;
 use App\Models\User;
+use App\Support\ApprovedUnprintedEmployeesExport;
 use App\Support\InsuranceCardFamily;
 use App\Support\PeopleSearch;
 use App\Support\RegistrationDocuments;
@@ -12,6 +14,7 @@ use Filament\Actions\ViewAction;
 use Filament\Forms\Components\DatePicker;
 use Filament\Tables\Columns\ImageColumn;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Enums\FiltersLayout;
 use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
@@ -127,6 +130,10 @@ class MedicalRegistrationsTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
+                Filter::make('approved_unprinted')
+                    ->label('المقبولين غير المطبوعين')
+                    ->toggle()
+                    ->query(fn (Builder $query): Builder => self::constrainApprovedUnprinted($query)),
                 SelectFilter::make('status')
                     ->label('الحالة')
                     ->options(collect(RegistrationStatus::cases())->mapWithKeys(
@@ -185,11 +192,35 @@ class MedicalRegistrationsTable
                         blank: fn (Builder $query): Builder => $query,
                     ),
             ])
+            ->filtersLayout(FiltersLayout::AboveContent)
+            ->filtersFormColumns(4)
             ->recordActions([
                 ViewAction::make()
                     ->label('الملف'),
             ])
             ->toolbarActions([]);
+    }
+
+    /**
+     * Approved registrations that are the employee's latest submitted one and whose employee card is not printed,
+     * matching {@see ApprovedUnprintedEmployeesExport::query()}.
+     */
+    private static function constrainApprovedUnprinted(Builder $query): Builder
+    {
+        return $query
+            ->where('medical_registrations.status', RegistrationStatus::Approved->value)
+            ->whereHas(
+                'employee',
+                fn (Builder $employeeQuery): Builder => $employeeQuery->whereNull('card_printed_at'),
+            )
+            ->whereNotExists(
+                fn ($newerQuery) => $newerQuery
+                    ->selectRaw('1')
+                    ->from('medical_registrations as newer_registrations')
+                    ->whereColumn('newer_registrations.employee_id', 'medical_registrations.employee_id')
+                    ->whereColumn('newer_registrations.id', '>', 'medical_registrations.id')
+                    ->whereIn('newer_registrations.status', Employee::submittedFormStatuses()),
+            );
     }
 
     private static function canManageInsuranceCards(): bool
