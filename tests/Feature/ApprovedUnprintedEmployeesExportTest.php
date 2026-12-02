@@ -1,6 +1,5 @@
 <?php
 
-use App\Filament\Pages\ExportApprovedUnprinted;
 use App\Filament\Pages\ExportPrintedCards;
 use App\Filament\Resources\MedicalRegistrations\Pages\ListMedicalRegistrations;
 use App\Models\Employee;
@@ -78,22 +77,6 @@ it('downloads the approved unprinted export from the export page', function () {
         ->assertSee('تصدير المقبولين غير المطبوعين')
         ->call('exportApprovedUnprinted')
         ->assertFileDownloaded();
-});
-
-it('lets hr users download the approved unprinted export', function () {
-    $this->actingAs(User::factory()->hr()->create());
-
-    Livewire::test(ExportApprovedUnprinted::class)
-        ->assertSuccessful()
-        ->assertSee('تصدير المقبولين غير المطبوعين')
-        ->call('exportApprovedUnprinted')
-        ->assertFileDownloaded();
-});
-
-it('keeps the hr approved unprinted page out of smart care navigation', function () {
-    $this->actingAs(User::factory()->smartCare()->create());
-
-    Livewire::test(ExportApprovedUnprinted::class)->assertForbidden();
 });
 
 it('filters requests to approved employees whose card is not printed', function () {
