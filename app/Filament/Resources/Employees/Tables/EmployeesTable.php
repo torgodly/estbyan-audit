@@ -4,9 +4,11 @@ namespace App\Filament\Resources\Employees\Tables;
 
 use App\Enums\RegistrationStatus;
 use App\Models\Employee;
+use App\Models\MedicalRegistration;
 use App\Models\User;
 use App\Support\InsuranceCardFamily;
 use App\Support\InsuranceCardNumber;
+use App\Support\LatestReviewSort;
 use App\Support\PeopleSearch;
 use Filament\Actions\ViewAction;
 use Filament\Tables\Columns\IconColumn;
@@ -47,6 +49,7 @@ class EmployeesTable
                     ->label('رقم البطاقة')
                     ->formatStateUsing(fn (?string $state): string => InsuranceCardNumber::display($state))
                     ->searchable()
+                    ->sortable()
                     ->toggleable(),
                 TextColumn::make('card_printed_at')
                     ->label('طباعة البطاقة')
@@ -59,13 +62,16 @@ class EmployeesTable
                     ->visible($canManageInsuranceCards),
                 TextColumn::make('printed_family_cards')
                     ->label('مطبوعة')
-                    ->state(fn (Employee $record): string => (string) InsuranceCardFamily::statsForEmployee($record)['printed']),
+                    ->state(fn (Employee $record): string => (string) InsuranceCardFamily::statsForEmployee($record)['printed'])
+                    ->sortable(query: fn (Builder $query, string $direction): Builder => InsuranceCardFamily::orderEmployeesByCardCount($query, $direction, printed: true)),
                 TextColumn::make('unprinted_family_cards')
                     ->label('غير مطبوعة')
-                    ->state(fn (Employee $record): string => (string) InsuranceCardFamily::statsForEmployee($record)['unprinted']),
+                    ->state(fn (Employee $record): string => (string) InsuranceCardFamily::statsForEmployee($record)['unprinted'])
+                    ->sortable(query: fn (Builder $query, string $direction): Builder => InsuranceCardFamily::orderEmployeesByCardCount($query, $direction, printed: false)),
                 TextColumn::make('national_id')
                     ->label('الرقم الوطني')
                     ->searchable()
+                    ->sortable()
                     ->toggleable(),
                 TextColumn::make('workplace')
                     ->label('مكان العمل')
@@ -86,9 +92,16 @@ class EmployeesTable
                     ->badge()
                     ->formatStateUsing(fn (?RegistrationStatus $state): string => $state?->label() ?? '—')
                     ->color(fn (?RegistrationStatus $state): string => $state?->color() ?? 'gray')
-                    ->placeholder('—'),
+                    ->placeholder('—')
+                    ->sortable(),
                 TextColumn::make('latestSubmittedRegistration.submitted_at')
                     ->label('تاريخ الإرسال')
+                    ->dateTime('Y-m-d H:i')
+                    ->placeholder('—')
+                    ->sortable()
+                    ->toggleable(),
+                TextColumn::make('latestSubmittedRegistration.reviewed_at')
+                    ->label('تاريخ الاعتماد / الرفض')
                     ->dateTime('Y-m-d H:i')
                     ->placeholder('—')
                     ->sortable()
@@ -96,10 +109,12 @@ class EmployeesTable
                 TextColumn::make('latestSubmittedRegistration.reference_number')
                     ->label('المرجع')
                     ->placeholder('—')
+                    ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
                 IconColumn::make('is_active')
                     ->label('نشط')
                     ->boolean()
+                    ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('medical_registrations_count')
                     ->label('عدد الطلبات')
@@ -107,6 +122,13 @@ class EmployeesTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
+                LatestReviewSort::using(
+                    constrainReviewed: fn (Builder $query): Builder => $query->whereHas(
+                        'latestSubmittedRegistration',
+                        fn (Builder $registrationQuery): Builder => $registrationQuery->whereNotNull('reviewed_at'),
+                    ),
+                    orderByReview: fn (Builder $query, string $direction): Builder => $query->orderBy(self::latestReviewedAtSubquery(), $direction),
+                ),
                 SelectFilter::make('workplace')
                     ->label('مكان العمل')
                     ->options(fn (): array => config('registration.workplaces', [])),
@@ -141,6 +163,19 @@ class EmployeesTable
                     ->label('الملف'),
             ])
             ->toolbarActions([]);
+    }
+
+    /**
+     * The review time of each employee's latest submitted registration.
+     */
+    private static function latestReviewedAtSubquery(): Builder
+    {
+        return MedicalRegistration::query()
+            ->select('reviewed_at')
+            ->whereColumn('medical_registrations.employee_id', 'employees.id')
+            ->whereIn('status', Employee::submittedFormStatuses())
+            ->orderByDesc('id')
+            ->limit(1);
     }
 
     private static function canManageInsuranceCards(): bool

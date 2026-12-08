@@ -7,6 +7,7 @@ use App\Filament\Resources\MedicalRegistrations\MedicalRegistrationResource;
 use App\Models\FamilyMemberAddition;
 use App\Models\User;
 use App\Services\FamilyAdditionService;
+use App\Support\LatestReviewSort;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
@@ -34,6 +35,7 @@ class FamilyMemberAdditionsTable
                 TextColumn::make('full_name')
                     ->label('الفرد المضاف')
                     ->searchable()
+                    ->sortable()
                     ->description(fn (FamilyMemberAddition $record): string => sprintf(
                         '%s · %s · %s',
                         $record->relationship->label($record->medicalRegistration?->gender),
@@ -47,17 +49,25 @@ class FamilyMemberAdditionsTable
                         $record->medicalRegistration?->employee_number ?? '—',
                         $record->medicalRegistration?->reference_number ?? '—',
                     ))
-                    ->searchable(),
+                    ->searchable()
+                    ->sortable(),
                 TextColumn::make('status')
                     ->label('الحالة')
                     ->badge()
                     ->description(fn (FamilyMemberAddition $record): ?string => $record->reviewer
                         ? trim($record->reviewer->name.' '.($record->review_note ?? ''))
-                        : null),
+                        : null)
+                    ->sortable(),
                 TextColumn::make('submitted_at')
                     ->label('تاريخ الإرسال')
                     ->dateTime('Y-m-d H:i')
                     ->sortable(),
+                TextColumn::make('reviewed_at')
+                    ->label('تاريخ الاعتماد / الرفض')
+                    ->dateTime('Y-m-d H:i')
+                    ->placeholder('—')
+                    ->sortable()
+                    ->toggleable(),
             ])
             ->filters([
                 SelectFilter::make('status')
@@ -68,6 +78,7 @@ class FamilyMemberAdditionsTable
                         FamilyMemberAdditionStatus::Declined->value => FamilyMemberAdditionStatus::Declined->label(),
                     ])
                     ->default(FamilyMemberAdditionStatus::Pending->value),
+                LatestReviewSort::forColumn(),
             ])
             ->modifyQueryUsing(fn (Builder $query) => $query->where('status', '!=', FamilyMemberAdditionStatus::Draft))
             ->recordActions([

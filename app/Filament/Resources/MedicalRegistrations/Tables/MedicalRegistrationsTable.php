@@ -8,6 +8,7 @@ use App\Models\MedicalRegistration;
 use App\Models\User;
 use App\Support\ApprovedUnprintedEmployeesExport;
 use App\Support\InsuranceCardFamily;
+use App\Support\LatestReviewSort;
 use App\Support\PeopleSearch;
 use App\Support\RegistrationDocuments;
 use Filament\Actions\ViewAction;
@@ -83,29 +84,43 @@ class MedicalRegistrationsTable
                 TextColumn::make('workplace')
                     ->label('مكان العمل')
                     ->formatStateUsing(fn (?string $state, MedicalRegistration $record): string => $record->workplaceLabel() ?? '—')
+                    ->sortable()
                     ->toggleable(),
                 TextColumn::make('city')
                     ->label('المدينة')
                     ->formatStateUsing(fn (?string $state, MedicalRegistration $record): string => $record->cityLabel() ?? '—')
+                    ->sortable()
                     ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('status')
                     ->label('الحالة')
                     ->badge()
                     ->formatStateUsing(fn (RegistrationStatus $state): string => $state->label())
-                    ->color(fn (RegistrationStatus $state): string => $state->color()),
+                    ->color(fn (RegistrationStatus $state): string => $state->color())
+                    ->sortable(),
                 TextColumn::make('beneficiaries_count')
                     ->label('المستفيدون')
                     ->state(fn (MedicalRegistration $record): string => (string) $record->beneficiaries->count())
-                    ->sortable(),
+                    ->sortable(query: fn (Builder $query, string $direction): Builder => $query
+                        ->withCount('beneficiaries')
+                        ->orderBy('beneficiaries_count', $direction)),
                 TextColumn::make('printed_family_cards')
                     ->label('مطبوعة')
-                    ->state(fn (MedicalRegistration $record): string => (string) InsuranceCardFamily::statsForRegistration($record)['printed']),
+                    ->state(fn (MedicalRegistration $record): string => (string) InsuranceCardFamily::statsForRegistration($record)['printed'])
+                    ->sortable(query: fn (Builder $query, string $direction): Builder => InsuranceCardFamily::orderRegistrationsByCardCount($query, $direction, printed: true)),
                 TextColumn::make('unprinted_family_cards')
                     ->label('غير مطبوعة')
-                    ->state(fn (MedicalRegistration $record): string => (string) InsuranceCardFamily::statsForRegistration($record)['unprinted']),
+                    ->state(fn (MedicalRegistration $record): string => (string) InsuranceCardFamily::statsForRegistration($record)['unprinted'])
+                    ->sortable(query: fn (Builder $query, string $direction): Builder => InsuranceCardFamily::orderRegistrationsByCardCount($query, $direction, printed: false)),
                 TextColumn::make('reviewer.name')
                     ->label('المراجع')
                     ->placeholder('—')
+                    ->sortable()
+                    ->toggleable(),
+                TextColumn::make('reviewed_at')
+                    ->label('تاريخ الاعتماد / الرفض')
+                    ->dateTime('Y-m-d H:i')
+                    ->placeholder('—')
+                    ->sortable()
                     ->toggleable(),
                 TextColumn::make('submitted_at')
                     ->label('تاريخ الإرسال')
@@ -122,6 +137,8 @@ class MedicalRegistrationsTable
                         return $record->submitted_at->diffForHumans(syntax: true);
                     })
                     ->placeholder('—')
+                    ->sortable(query: fn (Builder $query, string $direction): Builder => $query
+                        ->orderBy('submitted_at', $direction === 'desc' ? 'asc' : 'desc'))
                     ->toggleable(),
                 TextColumn::make('created_at')
                     ->label('تاريخ الإنشاء')
@@ -130,6 +147,7 @@ class MedicalRegistrationsTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
+                LatestReviewSort::forColumn(),
                 Filter::make('approved_unprinted')
                     ->label('المقبولين غير المطبوعين')
                     ->toggle()

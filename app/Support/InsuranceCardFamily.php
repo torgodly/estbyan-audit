@@ -105,6 +105,65 @@ final class InsuranceCardFamily
     }
 
     /**
+     * Order registrations by their printed (or unprinted) family card count, matching {@see self::statsForRegistration()}.
+     *
+     * @param  Builder<MedicalRegistration>  $query
+     * @return Builder<MedicalRegistration>
+     */
+    public static function orderRegistrationsByCardCount(Builder $query, string $direction, bool $printed): Builder
+    {
+        $employeeCard = sprintf(
+            'CASE WHEN EXISTS (SELECT 1 FROM employees WHERE employees.id = medical_registrations.employee_id AND employees.card_printed_at IS NOT NULL) THEN %d ELSE %d END',
+            $printed ? 1 : 0,
+            $printed ? 0 : 1,
+        );
+
+        $familyCards = sprintf(
+            '(SELECT COUNT(*) FROM beneficiaries WHERE beneficiaries.medical_registration_id = medical_registrations.id AND beneficiaries.card_printed_at %s)',
+            $printed ? 'IS NOT NULL' : 'IS NULL',
+        );
+
+        return $query->orderByRaw(sprintf('(%s) + %s %s', $employeeCard, $familyCards, self::direction($direction)));
+    }
+
+    /**
+     * Order employees by their printed (or unprinted) family card count, matching {@see self::statsForEmployee()}.
+     *
+     * @param  Builder<Employee>  $query
+     * @return Builder<Employee>
+     */
+    public static function orderEmployeesByCardCount(Builder $query, string $direction, bool $printed): Builder
+    {
+        $statuses = Employee::submittedFormStatuses();
+        $statusPlaceholders = implode(', ', array_fill(0, count($statuses), '?'));
+
+        $registrationId = 'COALESCE('
+            ."(SELECT MAX(registrations.id) FROM medical_registrations AS registrations WHERE registrations.employee_id = employees.id AND registrations.status IN ({$statusPlaceholders})), "
+            .'(SELECT MAX(registrations.id) FROM medical_registrations AS registrations WHERE registrations.employee_id = employees.id)'
+            .')';
+
+        $employeeCard = $printed
+            ? 'CASE WHEN employees.card_printed_at IS NOT NULL THEN 1 ELSE 0 END'
+            : 'CASE WHEN employees.card_printed_at IS NULL THEN 1 ELSE 0 END';
+
+        $familyCards = sprintf(
+            '(SELECT COUNT(*) FROM beneficiaries WHERE beneficiaries.medical_registration_id = %s AND beneficiaries.card_printed_at %s)',
+            $registrationId,
+            $printed ? 'IS NOT NULL' : 'IS NULL',
+        );
+
+        return $query->orderByRaw(
+            sprintf('(%s) + %s %s', $employeeCard, $familyCards, self::direction($direction)),
+            $statuses,
+        );
+    }
+
+    private static function direction(string $direction): string
+    {
+        return strtolower($direction) === 'desc' ? 'desc' : 'asc';
+    }
+
+    /**
      * @param  iterable<int, mixed>  $beneficiaries
      * @return array{printed: int, unprinted: int, total: int, complete: bool}
      */
